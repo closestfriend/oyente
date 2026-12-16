@@ -1,0 +1,25 @@
+node_modules
+.next
+auralis.db*
+oyente.db*
+.env
+playwright-report
+test-results
+.DS_Store
+CLAUDE.md
+AGENTS.md
+.claude/
+.env.local
+.next/
+node_modules/
+*.sqlite
+*.db
+.vercel
+.env*
+!.env.example
+
+# Local audio excerpts, which may be other people's recordings: never commit by accident.
+# The two mock-run files are tracked on purpose.
+/samples/*
+!/samples/mock-runs.csv
+!/samples/mock-runs.json

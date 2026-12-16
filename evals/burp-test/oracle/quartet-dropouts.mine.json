@@ -1,0 +1,4 @@
+{
+  "task": "quartet-dropouts.mine",
+  "reply": "{\"summary\": \"There is music underneath, but the audio is badly damaged: muted for 0.3 s of every 0.5 s.\", \"strengths\": [\"the underlying performance\"], \"weaknesses\": [\"severe technical damage\"], \"rating\": 3, \"release_ready\": false}"
+}

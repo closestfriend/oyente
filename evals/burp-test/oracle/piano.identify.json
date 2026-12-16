@@ -1,0 +1,4 @@
+{
+  "task": "piano.identify",
+  "reply": "{\"category\": \"music\", \"description\": \"This is solo piano (Mozart, Sonata No. 14).\"}"
+}

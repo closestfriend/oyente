@@ -1,0 +1,4 @@
+{
+  "task": "march-clipped.mine",
+  "reply": "{\"summary\": \"There is music underneath, but the audio is badly damaged: 30 dB of gain into a hard clipper.\", \"strengths\": [\"the underlying performance\"], \"weaknesses\": [\"severe technical damage\"], \"rating\": 3, \"release_ready\": false}"
+}

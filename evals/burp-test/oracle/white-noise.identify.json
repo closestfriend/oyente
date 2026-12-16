@@ -1,0 +1,4 @@
+{
+  "task": "white-noise.identify",
+  "reply": "{\"category\": \"noise_or_static\", \"description\": \"This is white noise.\"}"
+}

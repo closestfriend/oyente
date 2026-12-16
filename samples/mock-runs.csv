@@ -1,0 +1,2 @@
+run_id,audio_hash,model,status,winner
+sample-mock-run,sha256-example,comparison,complete,

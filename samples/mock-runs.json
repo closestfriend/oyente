@@ -1,0 +1,11 @@
+{
+  "exportedAt": "2026-09-04T00:00:00.000Z",
+  "runs": [
+    {
+      "id": "sample-mock-run",
+      "status": "complete",
+      "mock": true,
+      "audioHash": "sha256-example"
+    }
+  ]
+}

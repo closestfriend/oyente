@@ -1,0 +1,4 @@
+{
+  "task": "quartet.identify",
+  "reply": "{\"category\": \"music\", \"description\": \"This is string quartet (Ravel, 2nd movement).\"}"
+}

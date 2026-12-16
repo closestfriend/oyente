@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+*.db.bak*
+HANDOFF.md
+OYENTE-CHECKLIST.md
+oyente-checklist.html
+PRESENTATION-PRINCIPLE.md
+Agent-to-Agent Architecture.pdf
+evals/
+samples/
+e2e/
+.git/

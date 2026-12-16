@@ -1,0 +1,4 @@
+{
+  "task": "silence.identify",
+  "reply": "{\"category\": \"silence\", \"description\": \"This is digital silence.\"}"
+}

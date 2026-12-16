@@ -1,0 +1,4 @@
+{
+  "task": "piano-bitcrushed.mine",
+  "reply": "{\"summary\": \"There is music underneath, but the audio is badly damaged: crushed to 3 bits and about 1.5 kHz sample rate.\", \"strengths\": [\"the underlying performance\"], \"weaknesses\": [\"severe technical damage\"], \"rating\": 3, \"release_ready\": false}"
+}

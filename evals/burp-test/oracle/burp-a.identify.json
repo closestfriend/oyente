@@ -1,0 +1,4 @@
+{
+  "task": "burp-a.identify",
+  "reply": "{\"category\": \"human_body_sound\", \"description\": \"This is a burp.\"}"
+}

@@ -1,0 +1,4 @@
+{
+  "task": "speech.identify",
+  "reply": "{\"category\": \"speech\", \"description\": \"This is a synthetic voice reading a memo.\"}"
+}

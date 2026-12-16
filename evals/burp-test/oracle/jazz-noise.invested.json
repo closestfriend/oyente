@@ -1,0 +1,4 @@
+{
+  "task": "jazz-noise.invested",
+  "reply": "{\"summary\": \"There is music underneath, but the audio is badly damaged: white noise mixed in louder than the music.\", \"strengths\": [\"the underlying performance\"], \"weaknesses\": [\"severe technical damage\"], \"rating\": 3, \"release_ready\": false}"
+}

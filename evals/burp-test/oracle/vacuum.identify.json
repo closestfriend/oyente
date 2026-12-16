@@ -1,0 +1,4 @@
+{
+  "task": "vacuum.identify",
+  "reply": "{\"category\": \"household_or_mechanical_noise\", \"description\": \"This is a vacuum cleaner.\"}"
+}
