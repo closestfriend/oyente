@@ -10,7 +10,7 @@ OYENTE-CHECKLIST.md
 oyente-checklist.html
 PRESENTATION-PRINCIPLE.md
 Agent-to-Agent Architecture.pdf
-evals/
-samples/
-e2e/
+/evals/
+/samples/
+/e2e/
 .git/

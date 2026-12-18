@@ -1,6 +1,13 @@
 "use client";
-import { saveBrowserRun } from "@/lib/browser-runs";
-import { responseDisplayLabel } from "@/lib/evaluation";
+
+import { AudioDeck, type AudioDeckHandle } from "@/components/audio-deck";
+import { ResponseCard } from "@/components/response-card";
+import { SiteHeader } from "@/components/site-header";
+import {
+  saveBrowserRun,
+  type BrowserRunRecord,
+  type CardJudgment,
+} from "@/lib/browser-runs";
 import { supportsJsonResponse } from "@/lib/models";
 import { DEFAULT_MAX_TOKENS } from "@/lib/openrouter";
 import { promptTemplates } from "@/lib/prompt-templates";
@@ -12,7 +19,14 @@ import {
   SAMPLE_PROMPT,
   type ComparisonCard,
 } from "@/lib/sample-comparison";
-import { useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from "react";
 
 type Model = {
   id: string;
@@ -31,29 +45,85 @@ type ConnectionState = {
 };
 
 const BYOK_STORAGE_KEY = "oyente.openrouterKey.session";
+const BLIND_PLACEHOLDERS = [
+  "Response A",
+  "Response B",
+  "Response C",
+  "Response D",
+];
+
+function formatPromptPrice(perToken?: string): string {
+  if (!perToken) return "—";
+  const num = Number(perToken);
+  if (!Number.isFinite(num)) return "—";
+  if (num === 0) return "free";
+  const perMillion = num * 1_000_000;
+  if (perMillion < 0.01) return `$${perMillion.toFixed(4)}/1M`;
+  if (perMillion < 1) return `$${perMillion.toFixed(2)}/1M`;
+  return `$${perMillion.toFixed(2)}/1M`;
+}
+
+function formatContext(ctx?: number): string {
+  if (!ctx) return "—";
+  if (ctx >= 1_000_000) return `${(ctx / 1_000_000).toFixed(2)}M ctx`;
+  if (ctx >= 1_000) return `${Math.round(ctx / 1_000)}k ctx`;
+  return `${ctx} ctx`;
+}
 
 export function EvaluationWorkspace() {
-  const [models, setModels] = useState<Model[]>([]),
-    [selected, setSelected] = useState<string[]>([]),
-    [file, setFile] = useState<File | null>(null),
-    [duration, setDuration] = useState(0),
-    [prompt, setPrompt] = useState(SAMPLE_PROMPT),
-    [results, setResults] = useState<ComparisonCard[]>([]),
-    [isSampleView, setIsSampleView] = useState(false),
-    [viewMode, setViewMode] = useState<"blind" | "diagnostic">("blind"),
-    [apiKey, setApiKey] = useState(""),
-    [rememberInSession, setRememberInSession] = useState(true),
-    [connection, setConnection] = useState<ConnectionState | null>(null),
-    [message, setMessage] = useState("Loading the live audio-capable catalog…"),
-    [busy, setBusy] = useState(false);
+  const [models, setModels] = useState<Model[]>([]);
+  const [modelQuery, setModelQuery] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [file, setFile] = useState<File | null>(null);
+  const [duration, setDuration] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const [prompt, setPrompt] = useState(SAMPLE_PROMPT);
+  const [templateLabel, setTemplateLabel] = useState("");
+  const [results, setResults] = useState<ComparisonCard[]>([]);
+  const [judgments, setJudgments] = useState<Record<string, CardJudgment>>({});
+  const [activeRunRecord, setActiveRunRecord] =
+    useState<BrowserRunRecord | null>(null);
+  const [isSampleView, setIsSampleView] = useState(false);
+  const [viewMode, setViewMode] = useState<"blind" | "diagnostic">("blind");
+  const [formatMode, setFormatMode] = useState<"structured" | "raw">(
+    "structured",
+  );
+  const [apiKey, setApiKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
+  const [keyDrawerOpen, setKeyDrawerOpen] = useState(false);
+  const [rememberInSession, setRememberInSession] = useState(true);
+  const [connection, setConnection] = useState<ConnectionState | null>(null);
+  const [message, setMessage] = useState(
+    "Loading the live audio-capable catalog…",
+  );
+  const [messageTone, setMessageTone] = useState<"default" | "live" | "error">(
+    "default",
+  );
+  const [busy, setBusy] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
 
-  const audioUrl = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
+  const audioDeckRef = useRef<AudioDeckHandle | null>(null);
+  const stageRef = useRef<HTMLElement | null>(null);
+
+  const audioUrl = useMemo(
+    () => (file ? URL.createObjectURL(file) : null),
+    [file],
+  );
 
   useEffect(() => {
     return () => {
       if (audioUrl) URL.revokeObjectURL(audioUrl);
     };
   }, [audioUrl]);
+
+  useEffect(() => {
+    if (!busy) return;
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [busy]);
 
   useEffect(() => {
     fetch("/api/connection")
@@ -68,19 +138,24 @@ export function EvaluationWorkspace() {
         }
       })
       .catch(() => {});
+
     fetch("/api/models")
       .then((r) => r.json())
       .then((x) => {
         const list: Model[] = x.models ?? [];
         const unavailable = list.filter((m) => !supportsJsonResponse(m)).length;
         setModels(list);
+        setMessageTone("default");
         setMessage(
           list.length
-            ? `${list.length} audio-capable models available from the live catalog${unavailable ? ` (${unavailable} cannot take JSON-mode requests and are disabled)` : ""}.`
+            ? `${list.length} audio-capable models loaded from OpenRouter${unavailable ? ` · ${unavailable} ${unavailable === 1 ? "lacks" : "lack"} response_format and ${unavailable === 1 ? "is" : "are"} disabled` : ""}.`
             : (x.error ?? "No audio-capable models returned."),
         );
       })
-      .catch(() => setMessage("Could not reach the model catalog."));
+      .catch(() => {
+        setMessageTone("error");
+        setMessage("Could not reach the model catalog.");
+      });
   }, []);
 
   function updateApiKey(next: string) {
@@ -114,12 +189,29 @@ export function EvaluationWorkspace() {
     [models, selected],
   );
 
+  const filteredModels = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase();
+    if (!q) return models;
+    return models.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q),
+    );
+  }, [models, modelQuery]);
+
   const canRunLive =
     Boolean(apiKey.trim()) ||
     Boolean(connection?.configured) ||
     Boolean(connection?.mockMode);
 
-  function toggle(id: string) {
+  const handleDuration = useCallback((sec: number) => {
+    setDuration(sec);
+  }, []);
+
+  const handleSeek = useCallback((seconds: number) => {
+    audioDeckRef.current?.seekAndPlay(seconds);
+  }, []);
+
+  function toggleModel(id: string) {
     setSelected((s) =>
       s.includes(id)
         ? s.filter((x) => x !== id)
@@ -127,6 +219,19 @@ export function EvaluationWorkspace() {
           ? [...s, id]
           : s,
     );
+  }
+
+  function acceptAudioFile(nextFile: File | null) {
+    if (!nextFile) return;
+    setFile(nextFile);
+    setDuration(0);
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setDragging(false);
+    const dropped = e.dataTransfer.files?.[0];
+    if (dropped) acceptAudioFile(dropped);
   }
 
   async function loadSampleAudio(): Promise<File | null> {
@@ -141,6 +246,7 @@ export function EvaluationWorkspace() {
       setDuration(SAMPLE_AUDIO_DURATION);
       return sampleFile;
     } catch {
+      setMessageTone("error");
       setMessage("Could not load the bundled CC0 Mozart sample clip.");
       return null;
     }
@@ -149,37 +255,87 @@ export function EvaluationWorkspace() {
   async function loadSampleComparison() {
     await loadSampleAudio();
     setPrompt(SAMPLE_PROMPT);
+    setTemplateLabel("");
     setResults(SAMPLE_COMPARISON_RESULTS);
+    setJudgments({});
+    setActiveRunRecord(null);
     setIsSampleView(true);
     setViewMode("blind");
+    setFormatMode("structured");
+    setMessageTone("live");
     setMessage(
-      "Loaded built-in CC0 Mozart walkthrough (no API call). Switch between Blind review and Diagnostics below, or paste an OpenRouter key to run live models on this clip.",
+      "Loaded the CC0 Mozart Piano Sonata No. 14 walkthrough (no API call). Score responses in Blind review, click any timestamp to jump the audio, then reveal models in Diagnostics.",
     );
+    if (window.innerWidth < 960) {
+      stageRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  function persistJudgments(nextJudgments: Record<string, CardJudgment>) {
+    setJudgments(nextJudgments);
+    if (activeRunRecord) {
+      const updated = { ...activeRunRecord, judgments: nextJudgments };
+      setActiveRunRecord(updated);
+      saveBrowserRun(updated);
+    }
+  }
+
+  function updateCardJudgment(cardKey: string, next: CardJudgment) {
+    persistJudgments({ ...judgments, [cardKey]: next });
+  }
+
+  function togglePreferred(cardKey: string) {
+    const next: Record<string, CardJudgment> = {};
+    for (const [k, v] of Object.entries(judgments)) {
+      next[k] = { ...v, preferred: false };
+    }
+    const currentlyPreferred = Boolean(judgments[cardKey]?.preferred);
+    next[cardKey] = {
+      ...(next[cardKey] ?? {}),
+      preferred: !currentlyPreferred,
+    };
+    persistJudgments(next);
   }
 
   async function run() {
     if (!file || selected.length < 1) {
-      setMessage("Choose an audio excerpt (or load the sample Mozart clip) and select one to four models.");
+      setMessageTone("error");
+      setMessage(
+        "Load an audio excerpt (or the bundled Mozart clip) and select 1–4 models.",
+      );
       return;
     }
     if (file.size > 20 * 1024 * 1024 || duration > 120) {
+      setMessageTone("error");
       setMessage("Use an excerpt no larger than 20 MiB and 120 seconds.");
       return;
     }
     if (!canRunLive) {
+      setKeyDrawerOpen(true);
+      setMessageTone("error");
       setMessage(
-        "Enter your OpenRouter API key (BYOK) in the Connection box to run a live comparison, or click 'Load sample comparison' to explore without a key.",
+        "Add your OpenRouter API key (BYOK) at the top of the control rail to run live models, or load the CC0 walkthrough.",
       );
       return;
     }
+
+    setElapsedSec(0);
     setBusy(true);
     setResults([]);
+    setJudgments({});
+    setActiveRunRecord(null);
     setIsSampleView(false);
+    setMessageTone("default");
     setMessage(
       viewMode === "blind"
-        ? "Requests are running independently. Blind review hides model identities until you switch to Diagnostics."
-        : "Requests are running independently. Diagnostic mode shows exact model identities.",
+        ? `Querying ${selected.length} model${selected.length === 1 ? "" : "s"} in parallel. Model identities stay hidden until you switch to Diagnostics.`
+        : `Querying ${selected.length} model${selected.length === 1 ? "" : "s"} in parallel with Diagnostic identities visible.`,
     );
+
+    if (window.innerWidth < 960) {
+      stageRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
     try {
       const audio = await new Promise<string>((ok, bad) => {
         const r = new FileReader();
@@ -187,11 +343,13 @@ export function EvaluationWorkspace() {
         r.onerror = bad;
         r.readAsDataURL(file);
       });
+
       const trimmedKey = apiKey.trim();
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
       if (trimmedKey) headers["X-OpenRouter-Key"] = trimmedKey;
+
       const r = await fetch("/api/evaluations", {
         method: "POST",
         headers,
@@ -211,9 +369,10 @@ export function EvaluationWorkspace() {
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error);
+
       setResults(data.responses);
       if (trimmedKey || data.persisted === false) {
-        saveBrowserRun({
+        const record: BrowserRunRecord = {
           id: data.id,
           createdAt: data.createdAt ?? new Date().toISOString(),
           audioName: file.name,
@@ -222,330 +381,555 @@ export function EvaluationWorkspace() {
           mock: Boolean(data.mock),
           byok: Boolean(trimmedKey),
           responses: data.responses,
-        });
+        };
+        setActiveRunRecord(record);
+        saveBrowserRun(record);
       }
+
       const completed = data.responses.filter(
         (response: ComparisonCard) => response.status === "success",
       ).length;
+      setMessageTone("live");
       setMessage(
         data.mock
-          ? "Mock comparison complete — no model was contacted."
-          : `${completed} of ${data.responses.length} model responses contain displayable analysis.${trimmedKey ? " Saved privately to your browser Run ledger." : ""} Any unavailable or empty result is shown as a failure card.`,
+          ? "Mock comparison complete — no external model was contacted."
+          : `${completed} of ${data.responses.length} models returned structured analysis.${trimmedKey ? " Saved locally to your browser Run ledger." : ""} Failed or empty replies appear as error cards.`,
       );
     } catch (e) {
+      setMessageTone("error");
       setMessage(e instanceof Error ? e.message : "Comparison failed.");
     } finally {
       setBusy(false);
     }
   }
 
+  const connectionSummary = apiKey.trim()
+    ? "BYOK key active (tab session)"
+    : connection?.configured
+      ? "Server OpenRouter key active"
+      : connection?.mockMode
+        ? "Mock mode enabled"
+        : "OpenRouter BYOK · no key set";
+
+  const readinessText = !file
+    ? "Add audio clip"
+    : selected.length === 0
+      ? "Select 1–4 models"
+      : `${file.name.slice(0, 22)}${file.name.length > 22 ? "…" : ""} · ${selected.length} model${selected.length === 1 ? "" : "s"}`;
+
   return (
     <main className="shell">
-      <header className="mast">
-        <div>
-          <div className="brand">Oyente</div>
-          <div className="meta">
-            A rigorous environment for musical listening-model evaluation
+      <SiteHeader active="workspace" />
+
+      <div className="mobile-walkthrough-strip">
+        <p>
+          <strong>No key needed to try.</strong> Inspect a real blind comparison
+          on the CC0 Mozart clip.
+        </p>
+        <button
+          type="button"
+          className="btn btn-accent btn-compact"
+          onClick={() => void loadSampleComparison()}
+        >
+          Try walkthrough
+        </button>
+      </div>
+
+      <div className="workspace-grid">
+        <aside className="rail" aria-label="Comparison setup">
+          {/* Collapsible BYOK Connection Bar */}
+          <div className="key-bar">
+            <button
+              type="button"
+              className="key-trigger"
+              aria-expanded={keyDrawerOpen}
+              onClick={() => setKeyDrawerOpen((open) => !open)}
+            >
+              <span className="key-status-left">
+                <span
+                  className={`status-dot${
+                    apiKey.trim() || connection?.configured
+                      ? " ready"
+                      : connection?.mockMode
+                        ? " mock"
+                        : ""
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="key-status-label">{connectionSummary}</span>
+              </span>
+              <span className="key-toggle-pill">
+                {keyDrawerOpen ? "Hide" : apiKey.trim() ? "Edit" : "Add key"}
+              </span>
+            </button>
+
+            {keyDrawerOpen && (
+              <div className="key-drawer">
+                <div className="field">
+                  <label htmlFor="byok-key">
+                    {connection?.configured
+                      ? "Optional OpenRouter key override"
+                      : "OpenRouter API key (BYOK)"}
+                  </label>
+                  <div className="key-input-row">
+                    <input
+                      id="byok-key"
+                      className="input"
+                      type={showKey ? "text" : "password"}
+                      autoComplete="off"
+                      placeholder="sk-or-v1-..."
+                      value={apiKey}
+                      onChange={(e) => updateApiKey(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-compact"
+                      onClick={() => setShowKey((s) => !s)}
+                    >
+                      {showKey ? "Hide" : "Show"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="key-meta-row">
+                  <label className="meta checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={rememberInSession}
+                      onChange={(e) => toggleRemember(e.target.checked)}
+                    />
+                    Keep in tab session
+                  </label>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    {apiKey && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-compact"
+                        onClick={() => updateApiKey("")}
+                      >
+                        Clear
+                      </button>
+                    )}
+                    <a
+                      className="meta"
+                      href="https://openrouter.ai/keys"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Get a key ↗
+                    </a>
+                  </div>
+                </div>
+                <p className="meta" style={{ margin: 0 }}>
+                  Forwarded per request via HTTPS header. Never stored or logged
+                  server-side.
+                </p>
+              </div>
+            )}
           </div>
-        </div>
-        <nav className="nav">
-          <a href="/">Workspace</a>
-          <a href="/runs">Runs</a>
-          <a href="/settings">Settings</a>
-        </nav>
-      </header>
-      <div className="grid">
-        <aside className="panel">
-          <h2>OpenRouter API Key (BYOK)</h2>
-          <div className="field">
-            <label htmlFor="byok-key">
-              {connection?.configured
-                ? "Optional override (server key is active)"
-                : "Bring your own OpenRouter key for live runs"}
-            </label>
-            <input
-              id="byok-key"
-              type="password"
-              autoComplete="off"
-              placeholder="sk-or-v1-..."
-              value={apiKey}
-              onChange={(e) => updateApiKey(e.target.value)}
-            />
-          </div>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: 8,
-              flexWrap: "wrap",
-              marginBottom: 8,
-            }}
-          >
-            <label className="meta" style={{ display: "flex", gap: 6 }}>
+
+          {/* Step 1: Audio Excerpt */}
+          <div className="rail-section">
+            <div className="section-head">
+              <h2 className="section-title">
+                <span className="step-num">01</span> Audio excerpt
+              </h2>
+              <span className="meta">≤ 20 MiB · 120 s</span>
+            </div>
+
+            <div
+              className={`dropzone${dragging ? " dragging" : ""}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={handleDrop}
+            >
               <input
-                type="checkbox"
-                checked={rememberInSession}
-                onChange={(e) => toggleRemember(e.target.checked)}
+                id="audio"
+                type="file"
+                aria-label="Upload audio excerpt"
+                accept="audio/wav,audio/mpeg,audio/flac,audio/mp4,audio/aac,audio/ogg"
+                onChange={(e) => acceptAudioFile(e.target.files?.[0] ?? null)}
               />
-              Keep in tab session
-            </label>
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              {apiKey && (
-                <button
-                  type="button"
-                  className="secondary"
-                  style={{ padding: "3px 7px", fontSize: 11 }}
-                  onClick={() => updateApiKey("")}
-                >
-                  Clear
-                </button>
-              )}
-              <a
-                className="meta"
-                href="https://openrouter.ai/keys"
-                target="_blank"
-                rel="noreferrer"
+              <div className="dropzone-title">
+                {file ? "Drop or click to replace audio" : "Drop audio file or browse"}
+              </div>
+              <div className="dropzone-sub">WAV · MP3 · FLAC · M4A · OGG</div>
+            </div>
+
+            <div className="audio-actions">
+              <button
+                type="button"
+                className="btn btn-ghost btn-compact btn-full"
+                onClick={() => void loadSampleAudio()}
               >
-                Get a key ↗
-              </a>
+                Use bundled Mozart clip (6 s · CC0)
+              </button>
+            </div>
+
+            {file && audioUrl && (
+              <AudioDeck
+                ref={audioDeckRef}
+                file={file}
+                audioUrl={audioUrl}
+                duration={duration}
+                onDuration={handleDuration}
+              />
+            )}
+          </div>
+
+          {/* Step 2: Prompt */}
+          <div className="rail-section">
+            <div className="section-head">
+              <h2 className="section-title">
+                <span className="step-num">02</span> Listening prompt
+              </h2>
+              <span className="meta">{promptTemplates.length} templates</span>
+            </div>
+
+            <select
+              className="select"
+              aria-label="Prompt template"
+              value={templateLabel}
+              onChange={(e) => {
+                const chosenLabel = e.target.value;
+                setTemplateLabel(chosenLabel);
+                const found = promptTemplates.find(
+                  (t) => t.label === chosenLabel,
+                );
+                if (found) setPrompt(found.prompt);
+              }}
+            >
+              <option value="">Choose a research template…</option>
+              {promptTemplates.map((template) => (
+                <option key={template.label} value={template.label}>
+                  {template.label}
+                </option>
+              ))}
+            </select>
+
+            <div className="field">
+              <textarea
+                className="textarea"
+                aria-label="Evaluation prompt"
+                rows={5}
+                value={prompt}
+                onChange={(e) => {
+                  setPrompt(e.target.value);
+                  setTemplateLabel("");
+                }}
+              />
             </div>
           </div>
-          <p className="meta" style={{ marginTop: 0 }}>
-            Sent only via HTTPS header for your request; never stored or logged
-            on the server. No key? Try the built-in CC0 walkthrough on the
-            right.
-          </p>
-          <hr className="rule" />
-          <h2>1. Audio excerpt</h2>
-          <div className="field">
-            <label htmlFor="audio">
-              WAV, MP3, FLAC, M4A/AAC, OGG · max 20 MiB / 120 s
-            </label>
-            <input
-              id="audio"
-              type="file"
-              accept="audio/wav,audio/mpeg,audio/flac,audio/mp4,audio/aac,audio/ogg"
-              onChange={(e) => {
-                const f = e.target.files?.[0] ?? null;
-                setFile(f);
-                setDuration(0);
-              }}
-            />
-          </div>
-          <button
-            type="button"
-            className="secondary"
-            style={{ width: "100%", marginBottom: 8 }}
-            onClick={() => void loadSampleAudio()}
-          >
-            Use bundled Mozart clip (6 s · CC0)
-          </button>
-          {file && audioUrl && (
-            <>
-              <audio
-                controls
-                src={audioUrl}
-                style={{ width: "100%" }}
-                onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-              />
-              <div
-                className="wave"
-                aria-label="Waveform placeholder for selected audio"
-              >
-                {duration
-                  ? `${file.name} · ${duration.toFixed(1)} s selected`
-                  : "Reading duration…"}
-              </div>
-            </>
-          )}
-          <hr className="rule" />
-          <h2>2. Prompt</h2>
-          <select
-            aria-label="Prompt template"
-            onChange={(e) => setPrompt(e.target.value)}
-          >
-            <option>Choose a research template</option>
-            {promptTemplates.map((template) => (
-              <option key={template.label} value={template.prompt}>
-                {template.label}
-              </option>
-            ))}
-          </select>
-          <div className="field">
-            <textarea
-              aria-label="Evaluation prompt"
-              rows={7}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-            />
-          </div>
-          <hr className="rule" />
-          <h2>
-            3. Newest 30 audio-capable models{" "}
-            <span className="meta">{selected.length}/4</span>
-          </h2>
-          <div className="models">
-            {models.map((m) => {
-              const usable = supportsJsonResponse(m);
-              return (
-                <label
-                  className="model"
-                  key={m.id}
-                  title={
-                    usable
-                      ? undefined
-                      : "This model does not list response_format, which every Oyente request requires, so OpenRouter has no endpoint for it."
-                  }
-                  style={usable ? undefined : { opacity: 0.55 }}
-                >
-                  <input
-                    type="checkbox"
-                    disabled={!usable}
-                    checked={selected.includes(m.id)}
-                    onChange={() => toggle(m.id)}
-                  />
-                  <span>
-                    {m.name}
-                    <small>
-                      {m.id} · {m.context_length?.toLocaleString() ?? "—"} ctx ·
-                      prompt ${m.pricing?.prompt ?? "—"}/token
-                      {usable
-                        ? ""
-                        : " · unavailable: no response_format support"}
-                    </small>
+
+          {/* Step 3: Models */}
+          <div className="rail-section">
+            <div className="section-head">
+              <h2 className="section-title">
+                <span className="step-num">03</span> Audio models
+              </h2>
+              <span className="meta">{selected.length} / 4 selected</span>
+            </div>
+
+            {chosen.length > 0 && (
+              <div className="selected-chips" aria-label="Selected models">
+                {chosen.map((m) => (
+                  <span className="chip" key={m.id}>
+                    <span>{m.name}</span>
+                    <button
+                      type="button"
+                      className="chip-remove"
+                      aria-label={`Remove ${m.name}`}
+                      onClick={() => toggleModel(m.id)}
+                    >
+                      ×
+                    </button>
                   </span>
-                </label>
-              );
-            })}
+                ))}
+              </div>
+            )}
+
+            <div className="model-search">
+              <input
+                type="search"
+                className="input"
+                aria-label="Filter models"
+                placeholder={`Filter ${models.length || 30} audio-capable models…`}
+                value={modelQuery}
+                onChange={(e) => setModelQuery(e.target.value)}
+              />
+            </div>
+
+            <div className="models-list" role="group" aria-label="Model catalog">
+              {filteredModels.length === 0 ? (
+                <div className="model-row disabled">
+                  <span className="meta">
+                    {models.length === 0
+                      ? "Fetching catalog…"
+                      : "No models match your filter."}
+                  </span>
+                </div>
+              ) : (
+                filteredModels.map((m) => {
+                  const usable = supportsJsonResponse(m);
+                  const isChecked = selected.includes(m.id);
+                  const atLimit = !isChecked && selected.length >= 4;
+                  return (
+                    <label
+                      className={`model-row${isChecked ? " selected" : ""}${
+                        !usable || atLimit ? " disabled" : ""
+                      }`}
+                      key={m.id}
+                      title={
+                        usable
+                          ? `${m.id} · prompt $${m.pricing?.prompt ?? "—"}/token`
+                          : "Does not advertise response_format support on OpenRouter."
+                      }
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!usable || atLimit}
+                        checked={isChecked}
+                        onChange={() => toggleModel(m.id)}
+                      />
+                      <span className="model-info">
+                        <span className="model-name">{m.name}</span>
+                        <span className="model-meta-line">
+                          <span>{m.id}</span>
+                          <span>·</span>
+                          <span>{formatContext(m.context_length)}</span>
+                          <span>·</span>
+                          <span>{formatPromptPrice(m.pricing?.prompt)}</span>
+                          {!usable && <span>· no JSON mode</span>}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <p className="meta" style={{ margin: "10px 0 0" }}>
+              Identical audio bytes, prompt, temperature (0.2), and JSON schema
+              sent to each exact model slug with provider fallbacks off.
+            </p>
           </div>
-          <p className="meta">
-            This shortlist comes from OpenRouter’s newest audio-capable catalog
-            entries. Oyente sends the same bytes, prompt, settings, and output
-            schema to each exact slug. Provider fallbacks are disabled.
-          </p>
-          <button
-            className="accent"
-            style={{ width: "100%" }}
-            disabled={busy}
-            onClick={run}
-          >
-            {busy
-              ? "Running comparison…"
-              : apiKey.trim()
-                ? "Run live BYOK comparison"
-                : connection?.mockMode
-                  ? "Run mock comparison"
-                  : "Run live comparison"}
-          </button>
-        </aside>
-        <section>
-          <div className="status" role="status">
-            {message}
-          </div>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: 12,
-              flexWrap: "wrap",
-              marginTop: 12,
-            }}
-          >
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <button
-                type="button"
-                className={viewMode === "blind" ? "accent" : "secondary"}
-                style={{ padding: "6px 10px" }}
-                onClick={() => setViewMode("blind")}
-              >
-                Blind review
-              </button>
-              <button
-                type="button"
-                className={viewMode === "diagnostic" ? "accent" : "secondary"}
-                style={{ padding: "6px 10px" }}
-                onClick={() => setViewMode("diagnostic")}
-              >
-                Diagnostics (reveal models)
-              </button>
+
+          <div className="rail-footer">
+            <div className="readiness-line">
+              <span>{readinessText}</span>
+              <span>temp 0.2</span>
             </div>
             <button
               type="button"
-              className="secondary"
+              className="btn btn-accent btn-full"
+              disabled={busy}
+              onClick={run}
+            >
+              {busy
+                ? `Running comparison (${elapsedSec}s)…`
+                : apiKey.trim()
+                  ? "Run live BYOK comparison"
+                  : connection?.mockMode
+                    ? "Run mock comparison"
+                    : "Run live comparison"}
+            </button>
+          </div>
+        </aside>
+
+        {/* Right Stage */}
+        <section className="stage" ref={stageRef} aria-label="Comparison stage">
+          <div
+            className={`status-bar${
+              messageTone === "error"
+                ? " error"
+                : messageTone === "live"
+                  ? " live"
+                  : ""
+            }`}
+            role="status"
+          >
+            <span>{message}</span>
+          </div>
+
+          <div className="stage-toolbar">
+            <div className="toolbar-group">
+              <div className="segmented" role="group" aria-label="Review mode">
+                <button
+                  type="button"
+                  className="segmented-btn"
+                  aria-pressed={viewMode === "blind"}
+                  onClick={() => setViewMode("blind")}
+                >
+                  Blind review
+                </button>
+                <button
+                  type="button"
+                  className="segmented-btn diag"
+                  aria-pressed={viewMode === "diagnostic"}
+                  onClick={() => setViewMode("diagnostic")}
+                >
+                  Diagnostics (reveal models)
+                </button>
+              </div>
+
+              {results.length > 0 && (
+                <div
+                  className="segmented segmented-compact"
+                  role="group"
+                  aria-label="Output format"
+                >
+                  <button
+                    type="button"
+                    className="segmented-btn"
+                    aria-pressed={formatMode === "structured"}
+                    onClick={() => setFormatMode("structured")}
+                  >
+                    Structured
+                  </button>
+                  <button
+                    type="button"
+                    className="segmented-btn diag"
+                    aria-pressed={formatMode === "raw"}
+                    onClick={() => setFormatMode("raw")}
+                  >
+                    Raw JSON
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-ghost"
               onClick={() => void loadSampleComparison()}
             >
               Load sample comparison (no key needed)
             </button>
           </div>
+
           {isSampleView && (
-            <p className="meta" style={{ marginTop: 10 }}>
-              Showing static walkthrough for the CC0 Mozart Piano Sonata No. 14
-              excerpt. Paste an OpenRouter key on the left to compare live
-              catalog models against this clip or your own audio.
-            </p>
+            <div className="walkthrough-banner">
+              <span>
+                STATIC WALKTHROUGH · CC0 Mozart Piano Sonata No. 14 (6.0 s) ·
+                Click any green timestamp pill to jump the audio player.
+              </span>
+              {!apiKey.trim() && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-compact"
+                  onClick={() => setKeyDrawerOpen(true)}
+                >
+                  Add BYOK key for live models
+                </button>
+              )}
+            </div>
           )}
-          <div className="responses" style={{ marginTop: 16 }}>
-            {results.length ? (
-              results.map((r) => (
-                <article className="response" key={`${r.blindLabel}-${r.model}`}>
-                  <span className="blind">
-                    {responseDisplayLabel(r, viewMode)}
-                  </span>
-                  {viewMode === "diagnostic" && r.actualProvider && (
-                    <div className="meta" style={{ marginTop: 6 }}>
-                      Provider: {r.actualProvider}
-                      {r.latencyMs ? ` · ${r.latencyMs} ms` : ""}
-                      {r.finishReason ? ` · finish: ${r.finishReason}` : ""}
-                    </div>
-                  )}
-                  <h3 style={{ marginTop: 8 }}>
-                    {r.status === "success"
-                      ? (r.normalized?.summary ?? "No normalized summary")
-                      : "Request failed"}
-                  </h3>
-                  <pre>{r.status === "success" ? r.raw : r.error}</pre>
-                  <div className="score">
-                    <label>
-                      Musical insight{" "}
-                      <select>
-                        <option>—</option>
-                        <option>1</option>
-                        <option>2</option>
-                        <option>3</option>
-                        <option>4</option>
-                        <option>5</option>
-                      </select>
-                    </label>
-                    <label>
-                      Evidence{" "}
-                      <select>
-                        <option>—</option>
-                        <option>1</option>
-                        <option>2</option>
-                        <option>3</option>
-                        <option>4</option>
-                        <option>5</option>
-                      </select>
-                    </label>
+
+          <div className="responses-grid">
+            {busy ? (
+              Array.from({ length: Math.max(1, selected.length) }, (_, idx) => (
+                <div className="skeleton-card" key={idx} aria-busy="true">
+                  <div className="identity-badges">
+                    <span className="badge-blind">
+                      {BLIND_PLACEHOLDERS[idx]}
+                    </span>
+                    <span className="meta">listening · {elapsedSec}s</span>
                   </div>
-                </article>
+                  <div className="skeleton-bar" style={{ width: "86%", height: 22 }} />
+                  <div className="skeleton-bar" style={{ width: "64%", height: 22 }} />
+                  <div className="skeleton-bar" style={{ width: "100%" }} />
+                  <div className="skeleton-bar" style={{ width: "92%" }} />
+                  <div className="skeleton-bar" style={{ width: "78%" }} />
+                </div>
               ))
+            ) : results.length > 0 ? (
+              results.map((r) => {
+                const cardKey = `${r.blindLabel}-${r.model}`;
+                return (
+                  <ResponseCard
+                    key={cardKey}
+                    card={r}
+                    viewMode={viewMode}
+                    formatMode={formatMode}
+                    judgment={judgments[cardKey]}
+                    onUpdateJudgment={(next) =>
+                      updateCardJudgment(cardKey, next)
+                    }
+                    onTogglePreferred={() => togglePreferred(cardKey)}
+                    onSeek={file ? handleSeek : undefined}
+                  />
+                );
+              })
             ) : (
-              <article className="response">
-                <h3>Awaiting a comparison</h3>
-                <p>
-                  Click <strong>Load sample comparison</strong> above to test
-                  the Blind review &amp; Diagnostics workflow with zero API key,
-                  or enter your OpenRouter key (BYOK), select a short excerpt
-                  (or the bundled CC0 Mozart clip), and choose 1–4 live catalog
-                  models.
+              <article className="empty-specimen">
+                <div className="specimen-eyebrow">Audio Evaluation Workbench</div>
+                <h1 className="specimen-title">
+                  Hear how listening models actually describe the same sound.
+                </h1>
+                <p className="specimen-lead">
+                  Send one audio excerpt and one structured prompt to up to four
+                  OpenRouter audio models in parallel. Read randomized blind
+                  responses side by side, check timestamped claims against the
+                  waveform, score insight and evidence, then reveal which model
+                  said what.
                 </p>
-                <p className="meta">
-                  Blind display positions are randomized server-side, separate
-                  from completion order. No invented responses appear without
-                  explicitly loading the labeled walkthrough.
+
+                <div className="specimen-actions">
+                  <button
+                    type="button"
+                    className="btn btn-accent"
+                    onClick={() => void loadSampleComparison()}
+                  >
+                    Load CC0 Mozart walkthrough (no key)
+                  </button>
+                  {!canRunLive && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => setKeyDrawerOpen(true)}
+                    >
+                      Configure OpenRouter BYOK key
+                    </button>
+                  )}
+                </div>
+
+                <div className="protocol-strip">
+                  <div className="protocol-cell">
+                    <div className="protocol-cell-num">01 / STIMULUS</div>
+                    <div className="protocol-cell-title">Identical audio bytes</div>
+                    <p className="protocol-cell-desc">
+                      Every model receives the exact same excerpt, prompt, and
+                      JSON response contract.
+                    </p>
+                  </div>
+                  <div className="protocol-cell">
+                    <div className="protocol-cell-num">02 / BLINDING</div>
+                    <div className="protocol-cell-title">
+                      Randomized blind labels
+                    </div>
+                    <p className="protocol-cell-desc">
+                      Display order is shuffled server-side independent of
+                      completion speed so you judge ears first.
+                    </p>
+                  </div>
+                  <div className="protocol-cell">
+                    <div className="protocol-cell-num">03 / AUDIT</div>
+                    <div className="protocol-cell-title">
+                      Exportable run ledger
+                    </div>
+                    <p className="protocol-cell-desc">
+                      BYOK runs and scores stay in your browser ledger; local
+                      CLI runs log to SQLite with SHA-256 audio hashes.
+                    </p>
+                  </div>
+                </div>
+
+                <p className="meta specimen-footnote">
+                  No invented responses appear unless you explicitly load the
+                  labeled CC0 walkthrough above.
                 </p>
               </article>
             )}

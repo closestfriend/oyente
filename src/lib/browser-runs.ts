@@ -1,5 +1,11 @@
 import type { ComparisonCard } from "./sample-comparison";
 
+export type CardJudgment = {
+  insight?: number;
+  evidence?: number;
+  preferred?: boolean;
+};
+
 export type BrowserRunRecord = {
   id: string;
   createdAt: string;
@@ -9,6 +15,7 @@ export type BrowserRunRecord = {
   mock: boolean;
   byok: boolean;
   responses: ComparisonCard[];
+  judgments?: Record<string, CardJudgment>;
 };
 
 const STORAGE_KEY = "oyente.browserRuns.v1";

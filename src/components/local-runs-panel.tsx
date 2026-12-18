@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { ResponseCard } from "@/components/response-card";
 import {
   clearBrowserRuns,
   loadBrowserRuns,
   type BrowserRunRecord,
 } from "@/lib/browser-runs";
+import { useState, useSyncExternalStore } from "react";
 
 const EMPTY_RUNS: BrowserRunRecord[] = [];
 let cachedRaw: string | null = null;
@@ -31,6 +32,9 @@ function getSnapshot(): BrowserRunRecord[] {
 export function LocalRunsPanel() {
   const runs = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_RUNS);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [formatMode, setFormatMode] = useState<"structured" | "raw">(
+    "structured",
+  );
   const [, setVersion] = useState(0);
 
   if (!runs.length) return null;
@@ -48,29 +52,25 @@ export function LocalRunsPanel() {
   }
 
   return (
-    <section className="panel" style={{ marginBottom: 16 }}>
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 12,
-          flexWrap: "wrap",
-        }}
-      >
+    <section className="surface-panel">
+      <div className="panel-header-row">
         <div>
-          <h2 style={{ marginBottom: 4 }}>Your browser BYOK runs</h2>
+          <h2>Browser BYOK ledger</h2>
           <div className="meta">
-            Stored privately in this browser ({runs.length} saved · never shared
-            with other visitors)
+            Stored in this browser&apos;s localStorage ({runs.length}{" "}
+            {runs.length === 1 ? "run" : "runs"})
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button className="secondary" type="button" onClick={downloadJson}>
+        <div className="toolbar-group">
+          <button
+            className="btn btn-ghost btn-compact"
+            type="button"
+            onClick={downloadJson}
+          >
             Export JSON
           </button>
           <button
-            className="secondary"
+            className="btn btn-ghost btn-compact"
             type="button"
             onClick={() => {
               clearBrowserRuns();
@@ -79,59 +79,86 @@ export function LocalRunsPanel() {
               setVersion((v) => v + 1);
             }}
           >
-            Clear local history
+            Clear history
           </button>
         </div>
       </div>
-      <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
-        {runs.map((r) => (
-          <div
-            key={r.id}
-            style={{
-              borderTop: "1px solid var(--rule)",
-              paddingTop: 10,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                gap: 8,
-                flexWrap: "wrap",
-              }}
-            >
-              <span>
-                <strong>{r.audioName}</strong> · {r.responses.length} models ·{" "}
-                {r.mock ? "MOCK" : "LIVE BYOK"} ·{" "}
-                {new Date(r.createdAt).toLocaleString()}
-              </span>
-              <button
-                className="secondary"
-                type="button"
-                onClick={() => setExpanded(expanded === r.id ? null : r.id)}
-              >
-                {expanded === r.id ? "Hide replies" : "Inspect replies"}
-              </button>
-            </div>
-            {expanded === r.id && (
-              <div className="responses" style={{ marginTop: 10 }}>
-                {r.responses.map((resp) => (
-                  <article className="response" key={resp.model}>
-                    <span className="blind">
-                      {resp.blindLabel} · {resp.model}
-                    </span>
-                    <h3 style={{ marginTop: 8 }}>
-                      {resp.status === "success"
-                        ? (resp.normalized?.summary ?? "No normalized summary")
-                        : "Request failed"}
-                    </h3>
-                    <pre>{resp.status === "success" ? resp.raw : resp.error}</pre>
-                  </article>
-                ))}
+
+      <div className="ledger-list">
+        {runs.map((r) => {
+          const isOpen = expanded === r.id;
+          return (
+            <div className="ledger-row" key={r.id}>
+              <div className="ledger-row-top">
+                <div className="ledger-title">
+                  <strong>{r.audioName}</strong>
+                  <span className={r.mock ? "pill pill-mock" : "pill pill-live"}>
+                    {r.mock ? "MOCK" : "LIVE BYOK"}
+                  </span>
+                  <span className="meta">
+                    {r.responses.length} models · {r.duration.toFixed(1)} s ·{" "}
+                    {new Date(r.createdAt).toLocaleString()}
+                  </span>
+                </div>
+                <button
+                  className="btn btn-ghost btn-compact"
+                  type="button"
+                  aria-expanded={isOpen}
+                  onClick={() => setExpanded(isOpen ? null : r.id)}
+                >
+                  {isOpen ? "Hide replies" : "Inspect replies"}
+                </button>
               </div>
-            )}
-          </div>
-        ))}
+
+              {isOpen && (
+                <div style={{ display: "grid", gap: 12 }}>
+                  <div className="stage-toolbar">
+                    <span className="meta" style={{ maxWidth: "70ch" }}>
+                      Prompt: {r.prompt}
+                    </span>
+                    <div
+                      className="segmented segmented-compact"
+                      role="group"
+                      aria-label="Output format"
+                    >
+                      <button
+                        type="button"
+                        className="segmented-btn"
+                        aria-pressed={formatMode === "structured"}
+                        onClick={() => setFormatMode("structured")}
+                      >
+                        Structured
+                      </button>
+                      <button
+                        type="button"
+                        className="segmented-btn diag"
+                        aria-pressed={formatMode === "raw"}
+                        onClick={() => setFormatMode("raw")}
+                      >
+                        Raw JSON
+                      </button>
+                    </div>
+                  </div>
+                  <div className="responses-grid">
+                    {r.responses.map((resp) => {
+                      const cardKey = `${resp.blindLabel}-${resp.model}`;
+                      return (
+                        <ResponseCard
+                          key={cardKey}
+                          card={resp}
+                          viewMode="diagnostic"
+                          formatMode={formatMode}
+                          judgment={r.judgments?.[cardKey]}
+                          showRubric={false}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
     </section>
   );
