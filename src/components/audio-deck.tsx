@@ -11,6 +11,12 @@ import {
 
 export type AudioDeckHandle = {
   seekAndPlay: (seconds: number) => void;
+  togglePlay: () => void;
+};
+
+export type AudioSpecs = {
+  sampleRate: number;
+  channels: number;
 };
 
 type AudioDeckProps = {
@@ -18,9 +24,11 @@ type AudioDeckProps = {
   audioUrl: string;
   duration: number;
   onDuration: (seconds: number) => void;
+  onPlaybackChange?: (playing: boolean, energy: number) => void;
 };
 
 const BAR_COUNT = 72;
+const FFT_BARS = 36;
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "00:00.0";
@@ -51,25 +59,69 @@ function fallbackPeaks(seed: string): number[] {
 }
 
 export const AudioDeck = forwardRef<AudioDeckHandle, AudioDeckProps>(
-  function AudioDeck({ file, audioUrl, duration, onDuration }, ref) {
+  function AudioDeck(
+    { file, audioUrl, duration, onDuration, onPlaybackChange },
+    ref,
+  ) {
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const wrapRef = useRef<HTMLDivElement | null>(null);
+    const analyserRef = useRef<AnalyserNode | null>(null);
+    const liveCtxRef = useRef<AudioContext | null>(null);
+    const freqDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+    const lastEmitRef = useRef(0);
 
     const [peaks, setPeaks] = useState<number[]>(() =>
       fallbackPeaks(file.name),
     );
+    const [specs, setSpecs] = useState<AudioSpecs | null>(null);
+    const [vizMode, setVizMode] = useState<"wave" | "fft">("wave");
     const [decoded, setDecoded] = useState(false);
     const [playing, setPlaying] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
     const [hoverRatio, setHoverRatio] = useState<number | null>(null);
+    const [fftSnapshot, setFftSnapshot] = useState<number[]>(() =>
+      Array.from({ length: FFT_BARS }, () => 0.08),
+    );
 
-    // Decode audio peaks via Web Audio API for a real waveform
+    // Lazily wire Web Audio AnalyserNode to the <audio> element once
+    const ensureAnalyser = useCallback(() => {
+      const el = audioRef.current;
+      if (!el) return;
+      if (!liveCtxRef.current) {
+        const AudioCtx =
+          window.AudioContext ||
+          (
+            window as unknown as {
+              webkitAudioContext?: typeof AudioContext;
+            }
+          ).webkitAudioContext;
+        if (!AudioCtx) return;
+        try {
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaElementSource(el);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.78;
+          source.connect(analyser);
+          analyser.connect(ctx.destination);
+          liveCtxRef.current = ctx;
+          analyserRef.current = analyser;
+          freqDataRef.current = new Uint8Array(
+            new ArrayBuffer(analyser.frequencyBinCount),
+          );
+        } catch {
+          // Fallback silently if already connected or unsupported
+        }
+      }
+      if (liveCtxRef.current?.state === "suspended") {
+        void liveCtxRef.current.resume().catch(() => {});
+      }
+    }, []);
+
+    // Decode audio peaks & technical specs via Web Audio API
     useEffect(() => {
       let cancelled = false;
-      setDecoded(false);
-      setPlaying(false);
-      setCurrentTime(0);
 
       async function decode() {
         try {
@@ -89,6 +141,10 @@ export const AudioDeck = forwardRef<AudioDeckHandle, AudioDeckProps>(
             if (audioBuffer.duration > 0) {
               onDuration(audioBuffer.duration);
             }
+            setSpecs({
+              sampleRate: audioBuffer.sampleRate,
+              channels: audioBuffer.numberOfChannels,
+            });
             const channel = audioBuffer.getChannelData(0);
             const blockSize = Math.max(
               1,
@@ -112,12 +168,15 @@ export const AudioDeck = forwardRef<AudioDeckHandle, AudioDeckProps>(
             );
             setPeaks(normalized);
             setDecoded(true);
+            setCurrentTime(0);
           } finally {
             void ctx.close();
           }
         } catch {
           if (!cancelled) {
             setPeaks(fallbackPeaks(file.name));
+            setSpecs(null);
+            setDecoded(false);
           }
         }
       }
@@ -127,6 +186,27 @@ export const AudioDeck = forwardRef<AudioDeckHandle, AudioDeckProps>(
         cancelled = true;
       };
     }, [file, onDuration]);
+
+    // Cleanup AudioContext on unmount
+    useEffect(() => {
+      return () => {
+        if (liveCtxRef.current) {
+          void liveCtxRef.current.close().catch(() => {});
+          liveCtxRef.current = null;
+        }
+      };
+    }, []);
+
+    const togglePlay = useCallback(() => {
+      const el = audioRef.current;
+      if (!el) return;
+      ensureAnalyser();
+      if (el.paused) {
+        void el.play().catch(() => {});
+      } else {
+        el.pause();
+      }
+    }, [ensureAnalyser]);
 
     const seekTo = useCallback(
       (seconds: number, autoPlay: boolean) => {
@@ -139,35 +219,66 @@ export const AudioDeck = forwardRef<AudioDeckHandle, AudioDeckProps>(
         el.currentTime = clamped;
         setCurrentTime(clamped);
         if (autoPlay) {
+          ensureAnalyser();
           void el.play().catch(() => {});
         }
       },
-      [duration],
+      [duration, ensureAnalyser],
     );
 
     useImperativeHandle(
       ref,
       () => ({
         seekAndPlay: (seconds: number) => seekTo(seconds, true),
+        togglePlay,
       }),
-      [seekTo],
+      [seekTo, togglePlay],
     );
 
-    // Sync playhead smoothly with rAF while playing
+    // Sync playhead + live FFT energy with rAF while playing
     useEffect(() => {
-      if (!playing) return;
+      if (!playing) {
+        onPlaybackChange?.(false, 0);
+        return;
+      }
       let frame = 0;
-      const tick = () => {
+      const tick = (now: number) => {
         if (audioRef.current) {
           setCurrentTime(audioRef.current.currentTime);
+        }
+        const analyser = analyserRef.current;
+        const data = freqDataRef.current;
+        if (analyser && data) {
+          analyser.getByteFrequencyData(data);
+          let sum = 0;
+          const activeBins = Math.min(data.length, 64);
+          for (let i = 0; i < activeBins; i++) {
+            sum += data[i];
+          }
+          const avgEnergy = sum / (activeBins * 255);
+          if (now - lastEmitRef.current > 55) {
+            lastEmitRef.current = now;
+            onPlaybackChange?.(true, avgEnergy);
+            if (vizMode === "fft") {
+              const step = Math.max(1, Math.floor(activeBins / FFT_BARS));
+              const bars: number[] = [];
+              for (let i = 0; i < FFT_BARS; i++) {
+                bars.push(Math.max(0.06, data[i * step] / 255));
+              }
+              setFftSnapshot(bars);
+            }
+          }
+        } else if (now - lastEmitRef.current > 80) {
+          lastEmitRef.current = now;
+          onPlaybackChange?.(true, 0.35);
         }
         frame = requestAnimationFrame(tick);
       };
       frame = requestAnimationFrame(tick);
       return () => cancelAnimationFrame(frame);
-    }, [playing]);
+    }, [playing, onPlaybackChange, vizMode]);
 
-    // Draw HiDPI waveform canvas
+    // Draw HiDPI waveform or live FFT spectrum canvas
     useEffect(() => {
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -184,7 +295,36 @@ export const AudioDeck = forwardRef<AudioDeckHandle, AudioDeckProps>(
       const h = rect.height;
       ctx.clearRect(0, 0, w, h);
 
-      // Center baseline rule
+      if (vizMode === "fft") {
+        // Dark instrument scope for FFT mode
+        ctx.fillStyle = "#171612";
+        ctx.fillRect(0, 0, w, h);
+
+        // Subtle gridlines
+        ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+        ctx.fillRect(0, Math.floor(h * 0.33), w, 1);
+        ctx.fillRect(0, Math.floor(h * 0.66), w, 1);
+
+        const bars = playing
+          ? fftSnapshot
+          : peaks.slice(0, FFT_BARS).map((v) => v * 0.25);
+        const slot = w / bars.length;
+        const barW = Math.max(2, slot - 2);
+        for (let i = 0; i < bars.length; i++) {
+          const x = i * slot + (slot - barW) / 2;
+          const barH = Math.max(3, bars[i] * (h - 8));
+          const y = h - barH - 2;
+          ctx.fillStyle = playing
+            ? i < 10
+              ? "#c8ff2e"
+              : "#ebe5d9"
+            : "#615c52";
+          ctx.fillRect(x, y, barW, barH);
+        }
+        return;
+      }
+
+      // Waveform mode
       ctx.fillStyle = "rgba(23, 22, 18, 0.1)";
       ctx.fillRect(0, Math.floor(h / 2), w, 1);
 
@@ -201,30 +341,18 @@ export const AudioDeck = forwardRef<AudioDeckHandle, AudioDeckProps>(
         ctx.fillRect(x, y, barW, barH);
       }
 
-      // Active playhead
       if (progress > 0 || playing) {
         const px = Math.max(1, Math.min(w - 2, progress * w));
         ctx.fillStyle = "#5a38c8";
         ctx.fillRect(px - 1, 0, 2, h);
       }
 
-      // Hover guide
       if (hoverRatio !== null) {
         const hx = Math.max(0, Math.min(w - 1, hoverRatio * w));
         ctx.fillStyle = "rgba(23, 22, 18, 0.45)";
         ctx.fillRect(hx, 0, 1, h);
       }
-    }, [peaks, currentTime, duration, playing, hoverRatio]);
-
-    function togglePlay() {
-      const el = audioRef.current;
-      if (!el) return;
-      if (el.paused) {
-        void el.play().catch(() => {});
-      } else {
-        el.pause();
-      }
-    }
+    }, [peaks, currentTime, duration, playing, hoverRatio, vizMode, fftSnapshot]);
 
     function ratioFromClientX(clientX: number): number {
       const wrap = wrapRef.current;
@@ -240,6 +368,9 @@ export const AudioDeck = forwardRef<AudioDeckHandle, AudioDeckProps>(
     }
 
     const ext = file.name.split(".").pop()?.toUpperCase() ?? "AUDIO";
+    const specBadge = specs
+      ? `${(specs.sampleRate / 1000).toFixed(1)} kHz · ${specs.channels === 1 ? "MONO" : `${specs.channels}CH`}`
+      : `${ext} · ${formatBytes(file.size)}`;
 
     return (
       <div className="audio-deck">
@@ -264,9 +395,18 @@ export const AudioDeck = forwardRef<AudioDeckHandle, AudioDeckProps>(
           <span className="audio-file-name" title={file.name}>
             {file.name}
           </span>
-          <span className="audio-file-badge">
-            {ext} · {formatBytes(file.size)}
-          </span>
+          <div className="audio-deck-tools">
+            <span className="audio-file-badge">{specBadge}</span>
+            <button
+              type="button"
+              className="mini-toggle"
+              aria-pressed={vizMode === "fft"}
+              onClick={() => setVizMode((m) => (m === "wave" ? "fft" : "wave"))}
+              title="Toggle between waveform scrubber and live FFT spectrum"
+            >
+              {vizMode === "fft" ? "FFT" : "WAVE"}
+            </button>
+          </div>
         </div>
         <div className="audio-transport">
           <button
@@ -325,10 +465,12 @@ export const AudioDeck = forwardRef<AudioDeckHandle, AudioDeckProps>(
             }}
           >
             <canvas ref={canvasRef} className="wave-canvas" />
-            {hoverRatio !== null && duration > 0 && (
+            {hoverRatio !== null && duration > 0 && vizMode === "wave" && (
               <span
                 className="wave-hover-time"
-                style={{ left: `${Math.min(88, Math.max(12, hoverRatio * 100))}%` }}
+                style={{
+                  left: `${Math.min(88, Math.max(12, hoverRatio * 100))}%`,
+                }}
               >
                 {formatTime(hoverRatio * duration)}
               </span>
@@ -341,7 +483,13 @@ export const AudioDeck = forwardRef<AudioDeckHandle, AudioDeckProps>(
             {duration ? formatTime(duration) : "reading…"}
           </span>
           <span className="audio-deck-hint">
-            {decoded ? "Scrub or click timestamps" : "Waveform ready"}
+            {vizMode === "fft"
+              ? playing
+                ? "Live FFT spectrum"
+                : "Press Play for FFT"
+              : decoded
+                ? "Scrub or click timestamps"
+                : "Waveform ready"}
           </span>
         </div>
       </div>

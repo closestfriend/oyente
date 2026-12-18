@@ -1,14 +1,23 @@
 "use client";
 
+import { SlotReveal } from "@/components/slot-reveal";
 import type { CardJudgment } from "@/lib/browser-runs";
 import { responseDisplayLabel } from "@/lib/evaluation";
 import type { ComparisonCard } from "@/lib/sample-comparison";
+import { AnimatePresence, motion } from "motion/react";
 import { Fragment, useState } from "react";
 
 const TIMESTAMP_PATTERN =
   /(\b\d{1,2}:\d{2}(?:\.\d+)?(?:\s*[–—-]\s*\d{1,2}:\d{2}(?:\.\d+)?)?\b)/g;
 const SINGLE_TIME_PATTERN = /^(\d{1,2}):(\d{2}(?:\.\d+)?)/;
 const RATING_SCALE = [1, 2, 3, 4, 5] as const;
+
+const CARD_SPRING = {
+  type: "spring" as const,
+  stiffness: 340,
+  damping: 30,
+  mass: 0.9,
+};
 
 function parseStartSeconds(token: string): number | null {
   const match = SINGLE_TIME_PATTERN.exec(token.trim());
@@ -83,6 +92,7 @@ type ResponseCardProps = {
   card: ComparisonCard;
   viewMode: "blind" | "diagnostic";
   formatMode: "structured" | "raw";
+  index?: number;
   judgment?: CardJudgment;
   onUpdateJudgment?: (next: CardJudgment) => void;
   onTogglePreferred?: () => void;
@@ -94,6 +104,7 @@ export function ResponseCard({
   card,
   viewMode,
   formatMode,
+  index = 0,
   judgment,
   onUpdateJudgment,
   onTogglePreferred,
@@ -127,7 +138,11 @@ export function ResponseCard({
   }
 
   return (
-    <article
+    <motion.article
+      layout
+      initial={{ opacity: 0, y: 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ ...CARD_SPRING, delay: Math.min(index * 0.06, 0.24) }}
       className={`response-card${isPreferred ? " preferred" : ""}${!isSuccess ? " failed" : ""}`}
     >
       <div className="response-head">
@@ -138,28 +153,60 @@ export function ResponseCard({
                 viewMode === "diagnostic" ? "badge-diagnostic" : "badge-blind"
               }
             >
-              {label}
+              <SlotReveal
+                text={label}
+                triggerKey={`${viewMode}-${card.model}-${card.blindLabel}`}
+              />
             </span>
-            {viewMode === "diagnostic" && (
-              <span className="pill">{card.blindLabel}</span>
-            )}
-            {isPreferred && (
-              <span className="badge-preferred">
-                ★ {viewMode === "diagnostic" ? "Blind pick" : "Preferred"}
-              </span>
-            )}
+            <AnimatePresence>
+              {viewMode === "diagnostic" && (
+                <motion.span
+                  key="blind-origin"
+                  className="pill"
+                  initial={{ opacity: 0, x: -6 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -4 }}
+                  transition={{ duration: 0.18 }}
+                >
+                  {card.blindLabel}
+                </motion.span>
+              )}
+            </AnimatePresence>
+            <AnimatePresence>
+              {isPreferred && (
+                <motion.span
+                  key={`pref-${viewMode}`}
+                  className="badge-preferred"
+                  initial={{ scale: 0.84, opacity: 0, rotate: -3 }}
+                  animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                  exit={{ scale: 0.85, opacity: 0 }}
+                  transition={{ type: "spring", stiffness: 520, damping: 24 }}
+                >
+                  ★ {viewMode === "diagnostic" ? "Blind pick" : "Preferred"}
+                </motion.span>
+              )}
+            </AnimatePresence>
             {!isSuccess && <span className="badge-error">Failed</span>}
           </div>
-          {viewMode === "diagnostic" &&
-            (card.actualProvider || card.latencyMs || card.finishReason) && (
-              <div className="telemetry-line">
-                {card.actualProvider ?? "OpenRouter"}
-                {typeof card.latencyMs === "number" && card.latencyMs > 0
-                  ? ` · ${(card.latencyMs / 1000).toFixed(2)} s`
-                  : ""}
-                {card.finishReason ? ` · finish: ${card.finishReason}` : ""}
-              </div>
-            )}
+          <AnimatePresence>
+            {viewMode === "diagnostic" &&
+              (card.actualProvider || card.latencyMs || card.finishReason) && (
+                <motion.div
+                  key="telemetry"
+                  className="telemetry-line"
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.22, delay: 0.05 }}
+                >
+                  {card.actualProvider ?? "OpenRouter"}
+                  {typeof card.latencyMs === "number" && card.latencyMs > 0
+                    ? ` · ${(card.latencyMs / 1000).toFixed(2)} s`
+                    : ""}
+                  {card.finishReason ? ` · finish: ${card.finishReason}` : ""}
+                </motion.div>
+              )}
+          </AnimatePresence>
         </div>
         {formatMode === "raw" && (
           <button
@@ -179,58 +226,85 @@ export function ResponseCard({
             : "Request failed"}
         </h3>
 
-        {!isSuccess ? (
-          <pre className="raw-pre">{card.error ?? "Unknown error."}</pre>
-        ) : formatMode === "raw" || !hasStructured ? (
-          <pre className="raw-pre">{card.raw}</pre>
-        ) : (
-          <>
-            {observations.length > 0 && (
-              <div className="structured-section">
-                <div className="structured-label">
-                  Observations ({observations.length})
+        <AnimatePresence mode="wait" initial={false}>
+          {!isSuccess ? (
+            <motion.pre
+              key="err"
+              className="raw-pre"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.14 }}
+            >
+              {card.error ?? "Unknown error."}
+            </motion.pre>
+          ) : formatMode === "raw" || !hasStructured ? (
+            <motion.pre
+              key="raw"
+              className="raw-pre"
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.16 }}
+            >
+              {card.raw}
+            </motion.pre>
+          ) : (
+            <motion.div
+              key="structured"
+              className="structured-stack"
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.16 }}
+            >
+              {observations.length > 0 && (
+                <div className="structured-section">
+                  <div className="structured-label">
+                    Observations ({observations.length})
+                  </div>
+                  <ul className="structured-list">
+                    {observations.map((item, idx) => (
+                      <li className="structured-item" key={idx}>
+                        {renderWithTimestamps(itemToText(item), onSeek)}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-                <ul className="structured-list">
-                  {observations.map((item, idx) => (
-                    <li className="structured-item" key={idx}>
-                      {renderWithTimestamps(itemToText(item), onSeek)}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+              )}
 
-            {interpretations.length > 0 && (
-              <div className="structured-section">
-                <div className="structured-label">
-                  Interpretations ({interpretations.length})
+              {interpretations.length > 0 && (
+                <div className="structured-section">
+                  <div className="structured-label">
+                    Interpretations ({interpretations.length})
+                  </div>
+                  <ul className="structured-list">
+                    {interpretations.map((item, idx) => (
+                      <li className="structured-item" key={idx}>
+                        {renderWithTimestamps(itemToText(item), onSeek)}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-                <ul className="structured-list">
-                  {interpretations.map((item, idx) => (
-                    <li className="structured-item" key={idx}>
-                      {renderWithTimestamps(itemToText(item), onSeek)}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+              )}
 
-            {uncertainties.length > 0 && (
-              <div className="structured-section uncertainties">
-                <div className="structured-label">
-                  Stated uncertainties ({uncertainties.length})
+              {uncertainties.length > 0 && (
+                <div className="structured-section uncertainties">
+                  <div className="structured-label">
+                    Stated uncertainties ({uncertainties.length})
+                  </div>
+                  <ul className="structured-list">
+                    {uncertainties.map((item, idx) => (
+                      <li className="structured-item" key={idx}>
+                        {renderWithTimestamps(itemToText(item), onSeek)}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-                <ul className="structured-list">
-                  {uncertainties.map((item, idx) => (
-                    <li className="structured-item" key={idx}>
-                      {renderWithTimestamps(itemToText(item), onSeek)}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </>
-        )}
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
       {showRubric && isSuccess && onUpdateJudgment && (
@@ -310,6 +384,6 @@ export function ResponseCard({
           )}
         </div>
       )}
-    </article>
+    </motion.article>
   );
 }

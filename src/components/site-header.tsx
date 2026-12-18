@@ -15,7 +15,7 @@ const NAV_ITEMS: { key: NavKey; href: string; label: string }[] = [
 
 export function SiteHeader({
   active,
-  subtitle = "Side-by-side blind comparison for audio-capable language models",
+  subtitle = "Structured machine listening · workbench, CLI & REST API",
 }: SiteHeaderProps) {
   return (
     <header className="mast">

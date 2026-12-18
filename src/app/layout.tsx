@@ -1,3 +1,4 @@
+import { SmoothScroll } from "@/components/smooth-scroll";
 import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono, IBM_Plex_Sans, Newsreader } from "next/font/google";
 import "./globals.css";
@@ -26,11 +27,11 @@ const ibmPlexMono = IBM_Plex_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "Oyente — Audio Model Evaluation Workbench",
+    default: "Oyente — Structured Machine Listening",
     template: "%s · Oyente",
   },
   description:
-    "Compare how audio-capable language models hear the same excerpt, with blind labels, structured rubrics, and auditable run history.",
+    "Structured machine listening across audio-capable models — blind workbench, CLI, 19 curated listening templates, and REST v1 API.",
 };
 
 export const viewport: Viewport = {
@@ -48,7 +49,11 @@ export default function Layout({
       lang="en"
       className={`${newsreader.variable} ${ibmPlexSans.variable} ${ibmPlexMono.variable}`}
     >
-      <body>{children}</body>
+      <body>
+        <div className="paper-grain" aria-hidden="true" />
+        <SmoothScroll />
+        {children}
+      </body>
     </html>
   );
 }

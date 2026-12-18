@@ -1,6 +1,8 @@
 "use client";
 
+import { AcousticField } from "@/components/acoustic-field";
 import { AudioDeck, type AudioDeckHandle } from "@/components/audio-deck";
+import { ListeningOrb } from "@/components/listening-orb";
 import { ResponseCard } from "@/components/response-card";
 import { SiteHeader } from "@/components/site-header";
 import {
@@ -19,6 +21,7 @@ import {
   SAMPLE_PROMPT,
   type ComparisonCard,
 } from "@/lib/sample-comparison";
+import { AnimatePresence, motion } from "motion/react";
 import {
   useCallback,
   useEffect,
@@ -51,6 +54,11 @@ const BLIND_PLACEHOLDERS = [
   "Response C",
   "Response D",
 ];
+const PILL_SPRING = {
+  type: "spring" as const,
+  stiffness: 440,
+  damping: 34,
+};
 
 function formatPromptPrice(perToken?: string): string {
   if (!perToken) return "—";
@@ -59,7 +67,6 @@ function formatPromptPrice(perToken?: string): string {
   if (num === 0) return "free";
   const perMillion = num * 1_000_000;
   if (perMillion < 0.01) return `$${perMillion.toFixed(4)}/1M`;
-  if (perMillion < 1) return `$${perMillion.toFixed(2)}/1M`;
   return `$${perMillion.toFixed(2)}/1M`;
 }
 
@@ -101,6 +108,8 @@ export function EvaluationWorkspace() {
   );
   const [busy, setBusy] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [audioPlaying, setAudioPlaying] = useState(false);
+  const [audioEnergy, setAudioEnergy] = useState(0);
 
   const audioDeckRef = useRef<AudioDeckHandle | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
@@ -124,6 +133,34 @@ export function EvaluationWorkspace() {
     }, 500);
     return () => window.clearInterval(timer);
   }, [busy]);
+
+  // Keyboard shortcuts: Space play/pause, B blind/diagnostics, R structured/raw
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.code === "Space" && file) {
+        e.preventDefault();
+        audioDeckRef.current?.togglePlay();
+      } else if (e.key.toLowerCase() === "b") {
+        setViewMode((m) => (m === "blind" ? "diagnostic" : "blind"));
+      } else if (e.key.toLowerCase() === "r" && results.length > 0) {
+        setFormatMode((m) => (m === "structured" ? "raw" : "structured"));
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [file, results.length]);
 
   useEffect(() => {
     fetch("/api/connection")
@@ -209,6 +246,11 @@ export function EvaluationWorkspace() {
 
   const handleSeek = useCallback((seconds: number) => {
     audioDeckRef.current?.seekAndPlay(seconds);
+  }, []);
+
+  const handlePlaybackChange = useCallback((playing: boolean, energy: number) => {
+    setAudioPlaying(playing);
+    setAudioEnergy(energy);
   }, []);
 
   function toggleModel(id: string) {
@@ -463,69 +505,81 @@ export function EvaluationWorkspace() {
               </span>
             </button>
 
-            {keyDrawerOpen && (
-              <div className="key-drawer">
-                <div className="field">
-                  <label htmlFor="byok-key">
-                    {connection?.configured
-                      ? "Optional OpenRouter key override"
-                      : "OpenRouter API key (BYOK)"}
-                  </label>
-                  <div className="key-input-row">
-                    <input
-                      id="byok-key"
-                      className="input"
-                      type={showKey ? "text" : "password"}
-                      autoComplete="off"
-                      placeholder="sk-or-v1-..."
-                      value={apiKey}
-                      onChange={(e) => updateApiKey(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-compact"
-                      onClick={() => setShowKey((s) => !s)}
-                    >
-                      {showKey ? "Hide" : "Show"}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="key-meta-row">
-                  <label className="meta checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={rememberInSession}
-                      onChange={(e) => toggleRemember(e.target.checked)}
-                    />
-                    Keep in tab session
-                  </label>
-                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                    {apiKey && (
+            <AnimatePresence initial={false}>
+              {keyDrawerOpen && (
+                <motion.div
+                  key="key-drawer"
+                  className="key-drawer"
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: "auto", opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                  style={{ overflow: "hidden" }}
+                >
+                  <div className="field">
+                    <label htmlFor="byok-key">
+                      {connection?.configured
+                        ? "Optional OpenRouter key override"
+                        : "OpenRouter API key (BYOK)"}
+                    </label>
+                    <div className="key-input-row">
+                      <input
+                        id="byok-key"
+                        className="input"
+                        type={showKey ? "text" : "password"}
+                        autoComplete="off"
+                        placeholder="sk-or-v1-..."
+                        value={apiKey}
+                        onChange={(e) => updateApiKey(e.target.value)}
+                      />
                       <button
                         type="button"
                         className="btn btn-ghost btn-compact"
-                        onClick={() => updateApiKey("")}
+                        onClick={() => setShowKey((s) => !s)}
                       >
-                        Clear
+                        {showKey ? "Hide" : "Show"}
                       </button>
-                    )}
-                    <a
-                      className="meta"
-                      href="https://openrouter.ai/keys"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Get a key ↗
-                    </a>
+                    </div>
                   </div>
-                </div>
-                <p className="meta" style={{ margin: 0 }}>
-                  Forwarded per request via HTTPS header. Never stored or logged
-                  server-side.
-                </p>
-              </div>
-            )}
+
+                  <div className="key-meta-row">
+                    <label className="meta checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={rememberInSession}
+                        onChange={(e) => toggleRemember(e.target.checked)}
+                      />
+                      Keep in tab session
+                    </label>
+                    <div
+                      style={{ display: "flex", gap: 8, alignItems: "center" }}
+                    >
+                      {apiKey && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-compact"
+                          onClick={() => updateApiKey("")}
+                        >
+                          Clear
+                        </button>
+                      )}
+                      <a
+                        className="meta"
+                        href="https://openrouter.ai/keys"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Get a key ↗
+                      </a>
+                    </div>
+                  </div>
+                  <p className="meta" style={{ margin: 0 }}>
+                    Forwarded per request via HTTPS header. Never stored or
+                    logged server-side.
+                  </p>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           {/* Step 1: Audio Excerpt */}
@@ -554,7 +608,9 @@ export function EvaluationWorkspace() {
                 onChange={(e) => acceptAudioFile(e.target.files?.[0] ?? null)}
               />
               <div className="dropzone-title">
-                {file ? "Drop or click to replace audio" : "Drop audio file or browse"}
+                {file
+                  ? "Drop or click to replace audio"
+                  : "Drop audio file or browse"}
               </div>
               <div className="dropzone-sub">WAV · MP3 · FLAC · M4A · OGG</div>
             </div>
@@ -576,6 +632,7 @@ export function EvaluationWorkspace() {
                 audioUrl={audioUrl}
                 duration={duration}
                 onDuration={handleDuration}
+                onPlaybackChange={handlePlaybackChange}
               />
             )}
           </div>
@@ -662,7 +719,11 @@ export function EvaluationWorkspace() {
               />
             </div>
 
-            <div className="models-list" role="group" aria-label="Model catalog">
+            <div
+              className="models-list"
+              role="group"
+              aria-label="Model catalog"
+            >
               {filteredModels.length === 0 ? (
                 <div className="model-row disabled">
                   <span className="meta">
@@ -763,7 +824,14 @@ export function EvaluationWorkspace() {
                   aria-pressed={viewMode === "blind"}
                   onClick={() => setViewMode("blind")}
                 >
-                  Blind review
+                  {viewMode === "blind" && (
+                    <motion.span
+                      layoutId="review-mode-pill"
+                      className="segmented-pill lime"
+                      transition={PILL_SPRING}
+                    />
+                  )}
+                  <span className="segmented-label">Blind review</span>
                 </button>
                 <button
                   type="button"
@@ -771,7 +839,16 @@ export function EvaluationWorkspace() {
                   aria-pressed={viewMode === "diagnostic"}
                   onClick={() => setViewMode("diagnostic")}
                 >
-                  Diagnostics (reveal models)
+                  {viewMode === "diagnostic" && (
+                    <motion.span
+                      layoutId="review-mode-pill"
+                      className="segmented-pill dark"
+                      transition={PILL_SPRING}
+                    />
+                  )}
+                  <span className="segmented-label">
+                    Diagnostics (reveal models)
+                  </span>
                 </button>
               </div>
 
@@ -787,7 +864,14 @@ export function EvaluationWorkspace() {
                     aria-pressed={formatMode === "structured"}
                     onClick={() => setFormatMode("structured")}
                   >
-                    Structured
+                    {formatMode === "structured" && (
+                      <motion.span
+                        layoutId="format-mode-pill"
+                        className="segmented-pill lime"
+                        transition={PILL_SPRING}
+                      />
+                    )}
+                    <span className="segmented-label">Structured</span>
                   </button>
                   <button
                     type="button"
@@ -795,7 +879,14 @@ export function EvaluationWorkspace() {
                     aria-pressed={formatMode === "raw"}
                     onClick={() => setFormatMode("raw")}
                   >
-                    Raw JSON
+                    {formatMode === "raw" && (
+                      <motion.span
+                        layoutId="format-mode-pill"
+                        className="segmented-pill dark"
+                        transition={PILL_SPRING}
+                      />
+                    )}
+                    <span className="segmented-label">Raw JSON</span>
                   </button>
                 </div>
               )}
@@ -809,6 +900,15 @@ export function EvaluationWorkspace() {
               Load sample comparison (no key needed)
             </button>
           </div>
+
+          {results.length > 0 && file && (
+            <AcousticField
+              energy={audioEnergy}
+              playing={audioPlaying}
+              compact
+              label={`LIVE STIMULUS · ${file.name.toUpperCase()}`}
+            />
+          )}
 
           {isSampleView && (
             <div className="walkthrough-banner">
@@ -832,26 +932,36 @@ export function EvaluationWorkspace() {
             {busy ? (
               Array.from({ length: Math.max(1, selected.length) }, (_, idx) => (
                 <div className="skeleton-card" key={idx} aria-busy="true">
-                  <div className="identity-badges">
-                    <span className="badge-blind">
-                      {BLIND_PLACEHOLDERS[idx]}
-                    </span>
-                    <span className="meta">listening · {elapsedSec}s</span>
+                  <div className="skeleton-head">
+                    <ListeningOrb index={idx} />
+                    <div className="identity-badges">
+                      <span className="badge-blind">
+                        {BLIND_PLACEHOLDERS[idx]}
+                      </span>
+                      <span className="meta">listening · {elapsedSec}s</span>
+                    </div>
                   </div>
-                  <div className="skeleton-bar" style={{ width: "86%", height: 22 }} />
-                  <div className="skeleton-bar" style={{ width: "64%", height: 22 }} />
+                  <div
+                    className="skeleton-bar"
+                    style={{ width: "86%", height: 22 }}
+                  />
+                  <div
+                    className="skeleton-bar"
+                    style={{ width: "64%", height: 22 }}
+                  />
                   <div className="skeleton-bar" style={{ width: "100%" }} />
                   <div className="skeleton-bar" style={{ width: "92%" }} />
                   <div className="skeleton-bar" style={{ width: "78%" }} />
                 </div>
               ))
             ) : results.length > 0 ? (
-              results.map((r) => {
+              results.map((r, idx) => {
                 const cardKey = `${r.blindLabel}-${r.model}`;
                 return (
                   <ResponseCard
                     key={cardKey}
                     card={r}
+                    index={idx}
                     viewMode={viewMode}
                     formatMode={formatMode}
                     judgment={judgments[cardKey]}
@@ -865,75 +975,120 @@ export function EvaluationWorkspace() {
               })
             ) : (
               <article className="empty-specimen">
-                <div className="specimen-eyebrow">Audio Evaluation Workbench</div>
-                <h1 className="specimen-title">
-                  Hear how listening models actually describe the same sound.
-                </h1>
-                <p className="specimen-lead">
-                  Send one audio excerpt and one structured prompt to up to four
-                  OpenRouter audio models in parallel. Read randomized blind
-                  responses side by side, check timestamped claims against the
-                  waveform, score insight and evidence, then reveal which model
-                  said what.
-                </p>
+                <span className="reg-mark tl" aria-hidden="true">
+                  +
+                </span>
+                <span className="reg-mark tr" aria-hidden="true">
+                  +
+                </span>
+                <span className="reg-mark bl" aria-hidden="true">
+                  +
+                </span>
+                <span className="reg-mark br" aria-hidden="true">
+                  +
+                </span>
 
-                <div className="specimen-actions">
-                  <button
-                    type="button"
-                    className="btn btn-accent"
-                    onClick={() => void loadSampleComparison()}
-                  >
-                    Load CC0 Mozart walkthrough (no key)
-                  </button>
-                  {!canRunLive && (
+                <AcousticField
+                  energy={audioEnergy}
+                  playing={audioPlaying}
+                  label="FIG. 01 · ACOUSTIC EVALUATION FIELD"
+                />
+
+                <div className="specimen-body">
+                  <div className="specimen-eyebrow">
+                    Audio Evaluation Workbench
+                  </div>
+                  <h1 className="specimen-title">
+                    Hear how listening models actually describe the same sound.
+                  </h1>
+                  <p className="specimen-lead">
+                    Send one audio excerpt and one structured prompt to up to
+                    four OpenRouter audio models in parallel. Read randomized
+                    blind responses side by side, check timestamped claims
+                    against the waveform, score insight and evidence, then
+                    reveal which model said what.
+                  </p>
+
+                  <div className="specimen-actions">
                     <button
                       type="button"
-                      className="btn btn-ghost"
-                      onClick={() => setKeyDrawerOpen(true)}
+                      className="btn btn-accent"
+                      onClick={() => void loadSampleComparison()}
                     >
-                      Configure OpenRouter BYOK key
+                      Load CC0 Mozart walkthrough (no key)
                     </button>
-                  )}
-                </div>
+                    {!canRunLive && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={() => setKeyDrawerOpen(true)}
+                      >
+                        Configure OpenRouter BYOK key
+                      </button>
+                    )}
+                  </div>
 
-                <div className="protocol-strip">
-                  <div className="protocol-cell">
-                    <div className="protocol-cell-num">01 / STIMULUS</div>
-                    <div className="protocol-cell-title">Identical audio bytes</div>
-                    <p className="protocol-cell-desc">
-                      Every model receives the exact same excerpt, prompt, and
-                      JSON response contract.
-                    </p>
-                  </div>
-                  <div className="protocol-cell">
-                    <div className="protocol-cell-num">02 / BLINDING</div>
-                    <div className="protocol-cell-title">
-                      Randomized blind labels
+                  <div className="protocol-strip">
+                    <div className="protocol-cell">
+                      <div className="protocol-cell-num">01 / STIMULUS</div>
+                      <div className="protocol-cell-title">
+                        Identical audio bytes
+                      </div>
+                      <p className="protocol-cell-desc">
+                        Every model receives the exact same excerpt, prompt, and
+                        JSON response contract.
+                      </p>
                     </div>
-                    <p className="protocol-cell-desc">
-                      Display order is shuffled server-side independent of
-                      completion speed so you judge ears first.
-                    </p>
-                  </div>
-                  <div className="protocol-cell">
-                    <div className="protocol-cell-num">03 / AUDIT</div>
-                    <div className="protocol-cell-title">
-                      Exportable run ledger
+                    <div className="protocol-cell">
+                      <div className="protocol-cell-num">02 / BLINDING</div>
+                      <div className="protocol-cell-title">
+                        Randomized blind labels
+                      </div>
+                      <p className="protocol-cell-desc">
+                        Display order is shuffled server-side independent of
+                        completion speed so you judge ears first.
+                      </p>
                     </div>
-                    <p className="protocol-cell-desc">
-                      BYOK runs and scores stay in your browser ledger; local
-                      CLI runs log to SQLite with SHA-256 audio hashes.
-                    </p>
+                    <div className="protocol-cell">
+                      <div className="protocol-cell-num">03 / AUDIT</div>
+                      <div className="protocol-cell-title">
+                        Exportable run ledger
+                      </div>
+                      <p className="protocol-cell-desc">
+                        BYOK runs and scores stay in your browser ledger; local
+                        CLI runs log to SQLite with SHA-256 audio hashes.
+                      </p>
+                    </div>
                   </div>
-                </div>
 
-                <p className="meta specimen-footnote">
-                  No invented responses appear unless you explicitly load the
-                  labeled CC0 walkthrough above.
-                </p>
+                  <p className="meta specimen-footnote">
+                    No invented responses appear unless you explicitly load the
+                    labeled CC0 walkthrough above.
+                  </p>
+                </div>
               </article>
             )}
           </div>
+
+          {/* Keyboard shortcut telemetry strip */}
+          <footer className="kbd-strip" aria-label="Keyboard shortcuts">
+            <span>
+              <kbd>B</kbd> Blind / Diagnostics
+            </span>
+            {results.length > 0 && (
+              <span>
+                <kbd>R</kbd> Structured / JSON
+              </span>
+            )}
+            {file && (
+              <span>
+                <kbd>Space</kbd> Play / Pause
+              </span>
+            )}
+            <span>
+              <kbd>⌘P</kbd> Print audit sheet
+            </span>
+          </footer>
         </section>
       </div>
     </main>

@@ -19,9 +19,12 @@
     "auralis": "tsx scripts/oyente.ts"
   },
   "dependencies": {
+    "@paper-design/shaders-react": "^0.0.84",
     "@radix-ui/react-slot": "^1.2.4",
     "better-sqlite3": "^12.4.1",
     "drizzle-orm": "^0.44.7",
+    "lenis": "^1.3.31",
+    "motion": "^15.0.3",
     "next": "^16.1.0",
     "react": "^19.2.1",
     "react-dom": "^19.2.1",
