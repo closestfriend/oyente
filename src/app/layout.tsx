@@ -1,4 +1,5 @@
 import { SmoothScroll } from "@/components/smooth-scroll";
+import { Analytics } from "@vercel/analytics/next";
 import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono, IBM_Plex_Sans, Newsreader } from "next/font/google";
 import "./globals.css";
@@ -53,6 +54,7 @@ export default function Layout({
         <div className="paper-grain" aria-hidden="true" />
         <SmoothScroll />
         {children}
+        <Analytics />
       </body>
     </html>
   );
